@@ -1,0 +1,22 @@
+{
+ "group": "regions",
+ "reference": "https://github.com/SAIC-iSmart-API/saic-python-client-ng.git @ 8ab69a22d80e82df2a1166e85ceb103c71f10f6b",
+ "inputs": {
+  "client_id": "test_client",
+  "client_secret": "test_secret",
+  "vin": "TESTVN00000012345",
+  "email": "synthetic.user+car@example.com",
+  "phone": "5550001234",
+  "country_code": "49",
+  "password": "synthetic p\u00e4ssword, longer than the sixteen characters some apps cut at",
+  "token": "synthetic-user-token-0001",
+  "timestamp_ms": 1798099509123
+ },
+ "cases": [
+  {"call": "region", "region": "eu", "base_uri": "https://gateway-mg-eu.soimt.com/api.app/v1/", "tenant_id": "459771", "region_code": "eu", "device_app_id": "com.saicmotor.europecar"},
+  {"call": "region", "region": "au", "base_uri": "https://gateway-mg-au.soimt.com/api.app/v1/", "tenant_id": "459771", "region_code": "au", "device_app_id": "com.saicmotor.europecar"},
+  {"call": "region", "region": "tr", "base_uri": "https://gateway-mg-tr.soimt.com/api.app/v1/", "tenant_id": "459771", "region_code": "tr", "device_app_id": "com.saicmotor.europecar"},
+  {"call": "region", "region": "br", "base_uri": "https://gateway-mg-br.soimt.com/api.app/v1/", "tenant_id": "459771", "region_code": "br", "device_app_id": "com.saicmotor.europecar"},
+  {"call": "region", "region": "maxus_eu", "base_uri": "https://gateway-maxus-eu.soimt.com/api.app/v1/", "tenant_id": "590224", "region_code": "eu", "device_app_id": "com.saicmaxus.ismarteu"}
+ ]
+}

@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: Rust
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      # `testing` is off by default, so the code must also build without it.
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo clippy -p opensaic-client -- -D warnings
+      - run: cargo test --workspace --all-features
+      - run: cargo test --workspace
+      - run: cargo run -p opensaic-cli -- self-test
+
+  parity:
+    # The recorded vectors are the reference's own output at the pinned commit, and neither a
+    # file nor a commit message of this repository holds its OAuth credential. The generator
+    # runs offline: it replaces the credential before any of the reference's code runs.
+    name: Parity and vendor credential
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The commit messages are searched as well.
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Fetch the reference at the pinned commit
+        run: |
+          git clone --quiet "$(cat parity/UPSTREAM_REPO)" "$RUNNER_TEMP/saic-python-client-ng"
+          git -C "$RUNNER_TEMP/saic-python-client-ng" checkout --quiet "$(cat parity/UPSTREAM_COMMIT)"
+      - name: Check the vectors, and look for the credential
+        run: |
+          python -m pip install httpx tenacity dacite pycryptodome
+          python parity/generate.py "$RUNNER_TEMP/saic-python-client-ng" --check
+
+  coverage:
+    name: Library coverage (at least 90% of lines)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+      - name: Run the tests with coverage
+        run: cargo llvm-cov --workspace --all-features --no-report
+      - name: Write the lcov file
+        run: cargo llvm-cov report --lcov --output-path lcov.info
+      - name: Per-file summary, and the 90% gate
+        # The command line is reported in the lcov file but not gated: part of it is prompts
+        # and commands that contact SAIC, which no test does. The slash matters: without it the
+        # pattern would leave out opensaic-client too.
+        run: cargo llvm-cov report --summary-only --fail-under-lines 90 --ignore-filename-regex 'opensaic-cli[/\\]'
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: rust-lcov
+          path: lcov.info
+          if-no-files-found: warn

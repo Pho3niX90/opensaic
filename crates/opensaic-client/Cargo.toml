@@ -1,0 +1,39 @@
+[package]
+name = "opensaic-client"
+description = "Async client for the SAIC iSMART overseas API: fail-closed TLS, sessions, polling and commands"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+
+[features]
+# The fake SAIC server (`opensaic_client::testing`), and the hooks that let a client reach
+# it on loopback.
+testing = ["dep:rcgen"]
+
+[dependencies]
+opensaic-protocol.workspace = true
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+serde_json.workspace = true
+# TLS on ring, so that no target needs OpenSSL, cmake or NASM.
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+tokio = { version = "1.54", default-features = false, features = ["io-util", "net", "rt", "sync", "time"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+webpki-roots = "1.0.12"
+rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "pem", "ring"], optional = true }
+
+[dev-dependencies]
+tokio = { version = "1.54", features = ["macros", "rt-multi-thread"] }
+
+[[test]]
+name = "transport"
+required-features = ["testing"]
+
+[[test]]
+name = "client"
+required-features = ["testing"]
+
+[lints]
+workspace = true

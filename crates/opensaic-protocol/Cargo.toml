@@ -1,0 +1,28 @@
+[package]
+name = "opensaic-protocol"
+description = "Encryption, requests, responses, commands and models of the SAIC iSMART overseas API, with no I/O"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+# The recorded vectors are only useful with the parity tooling in the repository.
+exclude = ["tests/"]
+
+[dependencies]
+aes = "0.9.4"
+base64 = "0.23.1"
+cbc = { version = "0.2.1", features = ["alloc"] }
+hmac = "0.13.0"
+md-5 = "0.11.0"
+regex = "1.13.2"
+serde.workspace = true
+serde_json.workspace = true
+sha1 = "0.11.0"
+sha2 = "0.11.3"
+thiserror = "2.0.24"
+zeroize = "1.9.2"
+
+[lints]
+workspace = true

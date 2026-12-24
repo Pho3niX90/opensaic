@@ -1,0 +1,18 @@
+/target/
+/.venv/
+__pycache__/
+*.py[cod]
+.mypy_cache/
+*.pdb
+lcov.info
+/dist/
+
+# Vendor credentials and session material never belong in this repository
+oauth.json
+*_oauth_client.json
+session.json
+*_session.json
+*.pem
+*.key
+.env
+.env.*

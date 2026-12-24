@@ -1,0 +1,34 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/opensaic-protocol",
+    "crates/opensaic-client",
+    "crates/opensaic-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT"
+repository = "https://github.com/Pho3niX90/opensaic"
+
+[workspace.dependencies]
+opensaic-protocol = { path = "crates/opensaic-protocol", version = "0.1.0" }
+opensaic-client = { path = "crates/opensaic-client", version = "0.1.0" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

@@ -1,0 +1,28 @@
+[package]
+name = "opensaic-cli"
+description = "Command line for opensaic: offline checks, and live calls on request"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+
+[[bin]]
+name = "opensaic"
+path = "src/main.rs"
+
+[dependencies]
+opensaic-client = { workspace = true, features = ["testing"] }
+opensaic-protocol.workspace = true
+clap = { version = "4.6", features = ["derive"] }
+rpassword = "7.5"
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1.54", default-features = false, features = ["rt"] }
+
+[dev-dependencies]
+tokio = { version = "1.54", features = ["macros"] }
+
+[lints]
+workspace = true
