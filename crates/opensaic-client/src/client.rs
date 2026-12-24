@@ -1,10 +1,11 @@
 //! Signing in, keeping the session, and talking to a car.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use std::time::Duration;
 
 use opensaic_protocol::commands::{Command, EncodedCommand, TargetSoc};
@@ -136,6 +137,8 @@ struct Inner<E> {
     state: Mutex<State>,
     /// How many sign-ins have ended.
     sign_ins: AtomicU64,
+    /// Per-VIN lock serializing charging-setting read-modify-write updates.
+    setting_locks: StdMutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 
 /// A client for one account. Clones share the session.
@@ -196,8 +199,20 @@ impl<E: Env> SaicClient<E> {
                 credentials,
                 state: Mutex::default(),
                 sign_ins: AtomicU64::new(0),
+                setting_locks: StdMutex::default(),
             }),
         }
+    }
+
+    fn setting_lock(&self, vin: &str) -> Arc<Mutex<()>> {
+        let mut map = self
+            .inner
+            .setting_locks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        map.entry(vin.to_owned())
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
     }
 
     /// The same, with a session stored earlier. Call this before the client is cloned: a
@@ -250,13 +265,16 @@ impl<E: Env> SaicClient<E> {
     }
 
     /// Sign in, holding the lock. `seen` is how many sign-ins had ended when the caller
-    /// came: one that failed since then answers this caller as well. Ten calls that wait
-    /// for one sign-in must not try a wrong password ten times.
+    /// came: one that finished since then answers this caller as well. Ten calls that wait
+    /// for one sign-in must not try a wrong password ten times or invalidate a fresh session.
     async fn sign_in(&self, state: &mut State, seen: u64, reason: RenewalReason) -> Result<Secret> {
-        if self.inner.sign_ins.load(Ordering::SeqCst) != seen
-            && let Some(error) = &state.failed
-        {
-            return Err(error.clone());
+        if self.inner.sign_ins.load(Ordering::SeqCst) != seen {
+            if let Some(error) = &state.failed {
+                return Err(error.clone());
+            }
+            if let Some(session) = &state.session {
+                return Ok(session.token.clone());
+            }
         }
         let result = self.fresh_session(reason).await;
         self.inner.sign_ins.fetch_add(1, Ordering::SeqCst);
@@ -423,7 +441,15 @@ impl<E: Env> SaicClient<E> {
                 break;
             }
             self.inner.env.sleep(pause).await;
-            let request = ask(&event, self.inner.env.now_ms())?;
+            let request = match ask(&event, self.inner.env.now_ms()) {
+                Ok(req) => req,
+                Err(e) if effect == Effect::Change => {
+                    return Err(ProtocolError::OutcomeUnknown(format!(
+                        "the request was sent, then: {e}"
+                    )));
+                }
+                Err(e) => return Err(e),
+            };
             debug_assert!(!event.is_start() && request.effect == Effect::Read);
             let answer = match self.inner.env.send(&request).await {
                 Ok(answer) => decode_event::<T>(&answer, &event),
@@ -651,34 +677,76 @@ impl<E: Env> SaicVehicle<E> {
     /// A current limit goes out together with the charging target the car holds, so this
     /// asks the car for the target first.
     pub async fn send_command(&self, command: &Command) -> Result<CommandReceipt> {
-        let encoded = if command.needs_held_target() {
+        let opens = command.is_opening_action();
+        // Charging settings share one endpoint carrying both target SOC and current limit.
+        // Serialize them per VIN so a concurrent target change is never overwritten.
+        let _setting_guard = if matches!(
+            command,
+            Command::SetTargetSoc(_) | Command::SetChargeCurrentLimit(_)
+        ) {
+            Some(
+                self.client
+                    .setting_lock(self.vin.expose())
+                    .lock_owned()
+                    .await,
+            )
+        } else {
+            None
+        };
+
+        let reply = if command.needs_held_target() {
             // Refuse a car without the setting before waking it.
             command.encode_with_target(self.profile, TargetSoc::P100)?;
-            let held = self.charging_mgmt_data().await?.target_soc.ok_or_else(|| {
-                ProtocolError::Unsupported(
-                    "the car does not report its charging target, and a current limit would change it"
-                        .into(),
-                )
-            })?;
-            command.encode_with_target(self.profile, held)?
+            let mut renewed = false;
+            loop {
+                let held = self.charging_mgmt_data().await?.target_soc.ok_or_else(|| {
+                    ProtocolError::Unsupported(
+                        "the car does not report its charging target, and a current limit would change it"
+                            .into(),
+                    )
+                })?;
+                let encoded = command.encode_with_target(self.profile, held)?;
+                let EncodedCommand::Setting(ref asked) = encoded else {
+                    unreachable!("needs_held_target always encodes a Setting");
+                };
+                match self
+                    .send_with_follow::<ChargingSettingResp>(
+                        &encoded,
+                        Follow {
+                            pause: POLL_PAUSE,
+                            restart: false,
+                        },
+                    )
+                    .await
+                {
+                    Ok(echo) => {
+                        asked.verify(&echo)?;
+                        break CommandReply::Setting(echo);
+                    }
+                    Err(ProtocolError::SessionExpired(_)) if !renewed && !opens => {
+                        // Refresh the held target under the new session before retrying once.
+                        renewed = true;
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
         } else {
-            command.encode(self.profile)?
-        };
-        let opens = command.is_opening_action();
-        let reply = match &encoded {
-            EncodedCommand::Control(_) => {
-                CommandReply::Control(Box::new(self.send(&encoded, opens, COMMAND_PAUSE).await?))
-            }
-            EncodedCommand::Charging(_) => {
-                CommandReply::Charging(Box::new(self.send(&encoded, opens, POLL_PAUSE).await?))
-            }
-            EncodedCommand::Setting(asked) => {
-                let echo: ChargingSettingResp = self.send(&encoded, opens, POLL_PAUSE).await?;
-                asked.verify(&echo)?;
-                CommandReply::Setting(echo)
-            }
-            EncodedCommand::PtcHeat(_) => {
-                CommandReply::PtcHeat(self.send(&encoded, opens, POLL_PAUSE).await?)
+            let encoded = command.encode(self.profile)?;
+            match &encoded {
+                EncodedCommand::Control(_) => CommandReply::Control(Box::new(
+                    self.send(&encoded, opens, COMMAND_PAUSE).await?,
+                )),
+                EncodedCommand::Charging(_) => {
+                    CommandReply::Charging(Box::new(self.send(&encoded, opens, POLL_PAUSE).await?))
+                }
+                EncodedCommand::Setting(asked) => {
+                    let echo: ChargingSettingResp = self.send(&encoded, opens, POLL_PAUSE).await?;
+                    asked.verify(&echo)?;
+                    CommandReply::Setting(echo)
+                }
+                EncodedCommand::PtcHeat(_) => {
+                    CommandReply::PtcHeat(self.send(&encoded, opens, POLL_PAUSE).await?)
+                }
             }
         };
         Ok(CommandReceipt {
@@ -694,10 +762,21 @@ impl<E: Env> SaicVehicle<E> {
         opens: bool,
         pause: Duration,
     ) -> Result<T> {
-        let follow = Follow {
-            pause,
-            restart: !opens,
-        };
+        self.send_with_follow(
+            command,
+            Follow {
+                pause,
+                restart: !opens,
+            },
+        )
+        .await
+    }
+
+    async fn send_with_follow<T: Record>(
+        &self,
+        command: &EncodedCommand,
+        follow: Follow,
+    ) -> Result<T> {
         let vin = self.vin.expose();
         self.client
             .event(follow, |s, event, now| s.command(vin, command, event, now))

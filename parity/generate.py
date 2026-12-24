@@ -69,8 +69,10 @@ def scan(checkout: Path) -> list[str]:
     """Where this repository holds the vendor's credential, as text, hex or base64."""
     secrets = oracle.real_secrets(checkout)
     needles: dict[bytes, str] = {}
+    hex_needles: dict[bytes, str] = {}
     for name, raw in secrets.items():
-        forms = {raw, raw.hex().encode(), raw.hex().upper().encode()}
+        forms = {raw}
+        hex_needles[raw.hex().encode()] = name
         # Base64 in each of the three places a key can start inside a longer text.
         for shift in range(3):
             encoded = base64.b64encode(b"\0" * shift + raw)
@@ -93,6 +95,12 @@ def scan(checkout: Path) -> list[str]:
         for needle, name in needles.items()
         if needle in data or needle in where.encode()
     ]
+    found.extend(
+        f"{where}: {name}"
+        for where, data in texts.items()
+        for needle, name in hex_needles.items()
+        if needle in data.lower() or needle in where.lower().encode()
+    )
     print(f"scanned {len(texts) - 1} files for {len(secrets)} vendor values: {len(found)} found")
     return sorted(set(found))
 

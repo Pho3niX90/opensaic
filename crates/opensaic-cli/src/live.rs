@@ -126,9 +126,19 @@ fn show_cars(terminal: &dyn Terminal, cars: &[Vehicle], whole: bool) {
     let cars = cars
         .iter()
         .map(|car| {
+            let raw_vin = car.vin.expose();
+            let shown_vin = vin(raw_vin, whole);
+            let name = car.name.as_ref().map(|n| {
+                let text = n.expose();
+                if whole || raw_vin.is_empty() {
+                    text.to_owned()
+                } else {
+                    text.replace(raw_vin, &shown_vin)
+                }
+            });
             json!({
-                "vin": vin(car.vin.expose(), whole),
-                "name": car.name.as_ref().map(Secret::expose),
+                "vin": shown_vin,
+                "name": name,
                 "brand": car.brand,
                 "model": car.model,
                 "model_year": car.model_year,

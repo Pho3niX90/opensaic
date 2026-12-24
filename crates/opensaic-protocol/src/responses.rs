@@ -31,6 +31,9 @@ impl EventId {
     /// An id the server gave.
     pub fn from_server(id: &str) -> Result<Self> {
         let id = id.trim();
+        if id.bytes().any(|b| b.is_ascii_control()) {
+            return Err(ProtocolError::decode("a malformed event id"));
+        }
         no_line_break(id, "event id").map_err(|_| ProtocolError::decode("a malformed event id"))?;
         if id.trim_start_matches(['0', '+', '-']).is_empty() {
             return Err(ProtocolError::decode("the server gave no usable event id"));
@@ -126,9 +129,17 @@ fn read_envelope(response: &WireResponse) -> Result<Envelope> {
         return Err(ProtocolError::decode("the answer is not a JSON object"));
     };
     let code = match map.get("code") {
-        Some(Value::Number(n)) => Some(n.to_string()),
-        Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_owned()),
-        _ => None,
+        Some(Value::Number(n)) if n.is_i64() || n.is_u64() => Some(n.to_string()),
+        Some(Value::String(s)) if !s.trim().is_empty() => {
+            let trimmed = s.trim();
+            trimmed
+                .parse::<i64>()
+                .map(|n| Some(n.to_string()))
+                .map_err(|_| ProtocolError::decode("the answer has a malformed code"))?
+        }
+        Some(Value::Null) | None => None,
+        Some(Value::String(_)) => None,
+        Some(_) => return Err(ProtocolError::decode("the answer has a malformed code")),
     };
     let message = map.get("message").and_then(Value::as_str);
     Ok(Envelope {
@@ -218,7 +229,18 @@ mod tests {
 
     #[test]
     fn a_server_cannot_make_a_poll_start_an_event() {
-        for bad in ["", " ", "0", "00", "+0", "-0", " 0 ", "1\r\nX: 1"] {
+        for bad in [
+            "",
+            " ",
+            "0",
+            "00",
+            "+0",
+            "-0",
+            " 0 ",
+            "1\r\nX: 1",
+            "1\0x",
+            "1\x07",
+        ] {
             assert!(EventId::from_server(bad).is_err(), "{bad:?}");
         }
         assert_eq!(EventId::from_server(" 100 ").unwrap().as_str(), "100");
@@ -236,6 +258,11 @@ mod tests {
             Err(ProtocolError::SessionExpired(_))
         ));
         assert!(matches!(read(json!(null)), Err(ProtocolError::Decode(_))));
+        assert!(matches!(
+            read(json!("not-a-number")),
+            Err(ProtocolError::Decode(_))
+        ));
+        assert!(matches!(read(json!(1.5)), Err(ProtocolError::Decode(_))));
     }
 
     #[test]
